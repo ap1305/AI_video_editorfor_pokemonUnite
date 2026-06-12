@@ -176,19 +176,33 @@ class MatchExtractor:
 
     # ------------------------------------------------- digit-cluster detection
 
-    def _find_digit_cluster(self, gray_band: np.ndarray) -> Tuple[float, Optional[Tuple[int, int, int, int]]]:
+    def _digit_layers(self, region_bgr: np.ndarray
+                      ) -> List[Tuple[str, np.ndarray, np.ndarray]]:
         """
-        Find a horizontal cluster of bright digit-like blobs on a dark plate
-        (the Unite countdown clock) inside `gray_band`.
-        Returns (confidence 0..1, bbox (x,y,w,h)) in band coordinates.
-        Purely structural: works for ANY time shown, unlike digit templates.
+        Candidate (name, binary_mask, continuous_source_map) layers for the
+        countdown digits. Unite uses TWO timer styles, so a single grayscale
+        threshold is not enough:
+          - normal phase:   WHITE digits on a dark translucent plate
+          - Final Stretch:  RED/ORANGE digits on a bright YELLOW plate
+        The continuous map is kept for OCR: upscaling it BEFORE thresholding
+        yields smooth glyphs that OCR engines read far more reliably than an
+        upscaled binary mask.
         """
-        if gray_band.size == 0:
-            return 0.0, None
-        band_h = gray_band.shape[0]
+        gray = cv2.cvtColor(region_bgr, cv2.COLOR_BGR2GRAY)
+        v = region_bgr.max(axis=2)
+        bright_mask = (((v >= 190) & (gray >= 140)) * 255).astype(np.uint8)
+        g = region_bgr[:, :, 1].astype(np.int16)
+        r = region_bgr[:, :, 2].astype(np.int16)
+        redness = np.clip(r - g, 0, 255).astype(np.uint8)
+        red_mask = (((redness >= 60) & (r >= 150)) * 255).astype(np.uint8)
+        return [("bright", bright_mask, v.astype(np.uint8)),
+                ("red", red_mask, redness)]
 
-        _, bright = cv2.threshold(gray_band, 175, 255, cv2.THRESH_BINARY)
-        n, _, stats, cents = cv2.connectedComponentsWithStats(bright, connectivity=8)
+    def _cluster_in_mask(self, mask: np.ndarray, gray: np.ndarray
+                         ) -> Tuple[float, Optional[Tuple[int, int, int, int]]]:
+        """Find a horizontal cluster of digit-like blobs in a binary mask."""
+        band_h = mask.shape[0]
+        n, _, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
 
         comps = []
         for i in range(1, n):
@@ -234,20 +248,45 @@ class MatchExtractor:
             aspect = gw / float(gh)
             if not (1.3 <= aspect <= 5.0):        # "10:00" is wide-ish
                 continue
-            # plate behind digits should be dark
+            # digits must CONTRAST with the plate behind them - this works for
+            # both white-on-dark (normal) and red-on-yellow (Final Stretch)
             pad = max(2, gh // 4)
-            py1, py2 = max(0, gy1 - pad), min(gray_band.shape[0], gy2 + pad)
-            px1, px2 = max(0, gx1 - pad), min(gray_band.shape[1], gx2 + pad)
-            plate = gray_band[py1:py2, px1:px2]
-            mask = bright[py1:py2, px1:px2] == 0
-            bg = float(np.median(plate[mask])) if mask.any() else 255.0
+            py1, py2 = max(0, gy1 - pad), min(mask.shape[0], gy2 + pad)
+            px1, px2 = max(0, gx1 - pad), min(mask.shape[1], gx2 + pad)
+            sub_gray = gray[py1:py2, px1:px2]
+            sub_mask = mask[py1:py2, px1:px2] > 0
+            if sub_mask.any() and (~sub_mask).any():
+                digit_med = float(np.median(sub_gray[sub_mask]))
+                plate_med = float(np.median(sub_gray[~sub_mask]))
+                contrast = abs(digit_med - plate_med)
+            else:
+                contrast = 0.0
 
             score = 0.5                                          # plausible cluster found
-            score += 0.25 if bg < 120 else (0.1 if bg < 150 else 0.0)
+            score += 0.25 if contrast >= 55 else (0.1 if contrast >= 30 else 0.0)
             score += 0.25 if 4 <= len(group) <= 6 else 0.1       # 4 digits (+colon)
             if score > best_score:
                 best_score, best_bbox = score, (gx1, gy1, gw, gh)
         return best_score, best_bbox
+
+    def _find_digit_cluster(self, region_bgr: np.ndarray
+                            ) -> Tuple[float, Optional[Tuple[int, int, int, int]], Optional[np.ndarray]]:
+        """
+        Find the countdown digit cluster in a BGR region.
+        Tries both timer styles and returns (confidence, bbox, source_map),
+        where source_map is the continuous intensity map of the winning layer
+        (used downstream for high-quality OCR).
+        Purely structural: works for ANY time shown, unlike digit templates.
+        """
+        if region_bgr.size == 0:
+            return 0.0, None, None
+        gray = cv2.cvtColor(region_bgr, cv2.COLOR_BGR2GRAY)
+        best = (0.0, None, None)
+        for _, mask, srcmap in self._digit_layers(region_bgr):
+            score, bbox = self._cluster_in_mask(mask, gray)
+            if score > best[0]:
+                best = (score, bbox, srcmap)
+        return best
 
     # ----------------------------------------------------------- calibration
 
@@ -260,6 +299,8 @@ class MatchExtractor:
         print("   🔭 [Calibration] Locating the in-game countdown timer...")
         n_samples = 36
         ts = np.linspace(duration * 0.03, duration * 0.97, n_samples)
+        ocr_hits: List[Tuple[float, float, float]] = []      # OCR-confirmed (strongest)
+        ocr_bboxes: List[Tuple[int, int, int, int]] = []
         struct_hits: List[Tuple[float, float, float]] = []   # (cx, cy, weight)
         struct_bboxes: List[Tuple[int, int, int, int]] = []
         tpl_hits: List[Tuple[float, float, float]] = []
@@ -273,14 +314,25 @@ class MatchExtractor:
                 continue
             sample_frame = frame
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            band = gray[: int(gray.shape[0] * 0.50), :]   # timer lives in upper half
+            band_bgr = frame[: int(frame.shape[0] * 0.50), :]   # timer lives in upper half
+            band = gray[: int(gray.shape[0] * 0.50), :]
 
-            # 1) structural detection (time-agnostic) - primary signal
-            score, bbox = self._find_digit_cluster(band)
-            if bbox is not None and score >= 0.7:
+            # 1) structural detection (time-agnostic) - primary signal.
+            #    Evaluate each timer style (white / Final Stretch red) and
+            #    OCR-test each candidate: a location confirmed as a valid
+            #    M:SS time is the strongest evidence - only the real clock
+            #    can do that, never KO icons or stream decorations.
+            for _, mask, srcmap in self._digit_layers(band_bgr):
+                score, bbox = self._cluster_in_mask(mask, band)
+                if bbox is None or score < 0.7:
+                    continue
                 x, y, w, h = bbox
-                struct_hits.append((x + w / 2.0, y + h / 2.0, score))
-                struct_bboxes.append(bbox)
+                if self._ocr_digit_crop(srcmap, bbox) is not None:
+                    ocr_hits.append((x + w / 2.0, y + h / 2.0, 3.0))
+                    ocr_bboxes.append(bbox)
+                else:
+                    struct_hits.append((x + w / 2.0, y + h / 2.0, score))
+                    struct_bboxes.append(bbox)
 
             # 2) template hint (multi-scale, low threshold) - fallback only,
             #    since the template contains literal digits and is unreliable
@@ -296,12 +348,15 @@ class MatchExtractor:
                         tpl_hits.append((loc[0] + tw / 2.0, loc[1] + th / 2.0, mx * 0.5))
                         tpl_bboxes.append((loc[0], loc[1], tw, th))
 
-        # prefer pure structural evidence; fall back to template hints
-        if len(struct_hits) >= 6:
+        # evidence priority: OCR-confirmed > structural > template hints
+        if len(ocr_hits) >= 4:
+            hits, bboxes = ocr_hits, ocr_bboxes
+            print(f"   🔤 [Calibration] {len(ocr_hits)} OCR-confirmed timer sightings.")
+        elif len(struct_hits) >= 6:
             hits, bboxes = struct_hits, struct_bboxes
         else:
-            hits = struct_hits + tpl_hits
-            bboxes = struct_bboxes + tpl_bboxes
+            hits = ocr_hits + struct_hits + tpl_hits
+            bboxes = ocr_bboxes + struct_bboxes + tpl_bboxes
 
         if not hits:
             print("   ⚠️ [Calibration] No stable timer location found.")
@@ -355,14 +410,15 @@ class MatchExtractor:
 
     # ------------------------------------------------------------- presence
 
-    def _timer_roi_crop(self, gray: np.ndarray) -> np.ndarray:
+    def _timer_roi_crop(self, frame: np.ndarray) -> np.ndarray:
         if self.timer_roi is not None:
             x, y, w, h = self.timer_roi
-            return gray[y:y + h, x:x + w]
-        return gray[: int(gray.shape[0] * 0.50), :]   # fallback: whole top band
+            return frame[y:y + h, x:x + w]
+        return frame[: int(frame.shape[0] * 0.50), :]   # fallback: whole top band
 
-    def _presence_score(self, gray: np.ndarray) -> Tuple[float, Optional[Tuple[int, int, int, int]]]:
-        roi = self._timer_roi_crop(gray)
+    def _presence_score(self, frame_bgr: np.ndarray
+                        ) -> Tuple[float, Optional[Tuple[int, int, int, int]], Optional[np.ndarray]]:
+        roi = self._timer_roi_crop(frame_bgr)
         return self._find_digit_cluster(roi)
 
     # ------------------------------------------------------------------ OCR
@@ -393,19 +449,45 @@ class MatchExtractor:
             print("      Falling back to structural validation only - install easyocr for best accuracy.")
 
     _TIME_RE = re.compile(r"(\d{1,2})\s*[:;.]\s*(\d{2})")
+    _TIME_NOCOLON_RE = re.compile(r"\b(\d{1,2})(\d{2})\b")
 
-    def _read_timer_seconds(self, gray: np.ndarray) -> Optional[int]:
-        """Targeted OCR on the tiny timer ROI only. Returns remaining seconds."""
+    def _parse_time_text(self, text: str) -> Optional[int]:
+        """Parse 'M:SS'/'MM:SS' (or colon-dropped '155'/'0155') into seconds."""
+        m = self._TIME_RE.search(text)
+        if not m:
+            m = self._TIME_NOCOLON_RE.search(text.replace(" ", ""))
+        if not m:
+            return None
+        mins, secs = int(m.group(1)), int(m.group(2))
+        if secs > 59 or mins > 20:
+            return None
+        return mins * 60 + secs
+
+    def _ocr_digit_crop(self, srcmap: np.ndarray, bbox: Tuple[int, int, int, int]) -> Optional[int]:
+        """
+        OCR a detected digit cluster. `srcmap` is the CONTINUOUS intensity map
+        of the winning layer (V-channel for the white timer, redness map for
+        the Final Stretch timer). Upscaling the continuous map BEFORE
+        thresholding produces smooth glyphs that OCR reads far more reliably
+        than a blocky upscaled binary mask.
+        Returns remaining seconds or None.
+        """
         self._init_ocr()
-        if self._ocr_engine == "none":
+        if self._ocr_engine == "none" or srcmap is None or bbox is None:
             return None
-        roi = self._timer_roi_crop(gray)
-        if roi.size == 0:
+        x, y, w, h = bbox
+        pad = max(3, h // 3)
+        y1, y2 = max(0, y - pad), min(srcmap.shape[0], y + h + pad)
+        x1, x2 = max(0, x - pad), min(srcmap.shape[1], x + w + pad)
+        digits = srcmap[y1:y2, x1:x2]
+        if digits.size == 0:
             return None
-        # upscale + binarize for crisp digits
-        scale = max(1.0, 48.0 / roi.shape[0])
-        roi = cv2.resize(roi, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        _, binimg = cv2.threshold(roi, 165, 255, cv2.THRESH_BINARY)
+        scale = max(1.0, 64.0 / max(1, digits.shape[0]))
+        digits = cv2.resize(digits, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        _, binimg = cv2.threshold(digits, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        # breathing room around the glyphs helps both engines
+        binimg = cv2.copyMakeBorder(binimg, 12, 12, 12, 12,
+                                    cv2.BORDER_CONSTANT, value=0)
 
         text = ""
         try:
@@ -419,14 +501,19 @@ class MatchExtractor:
                     inv, config="--psm 7 -c tessedit_char_whitelist=0123456789:")
         except Exception:
             return None
+        return self._parse_time_text(text)
 
-        m = self._TIME_RE.search(text)
-        if not m:
+    def _read_timer_seconds(self, frame_bgr: np.ndarray) -> Optional[int]:
+        """Targeted OCR on the tiny timer ROI only. Returns remaining seconds.
+        Polarity-agnostic: handles both the white normal timer and the red
+        Final Stretch timer."""
+        roi = self._timer_roi_crop(frame_bgr)
+        if roi.size == 0:
             return None
-        mins, secs = int(m.group(1)), int(m.group(2))
-        if secs > 59 or mins > 20:
+        score, bbox, srcmap = self._find_digit_cluster(roi)
+        if score < self.structure_threshold:
             return None
-        return mins * 60 + secs
+        return self._ocr_digit_crop(srcmap, bbox)
 
     # ------------------------------------------------------------ validation
 
@@ -486,8 +573,7 @@ class MatchExtractor:
         while t <= t_hi:
             frame = self._grab_frame(cap, t)
             if frame is not None:
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                score, _ = self._presence_score(gray)
+                score, _, _ = self._presence_score(frame)
                 if score >= self.structure_threshold:
                     if find_first_present:
                         return t
@@ -572,12 +658,11 @@ class MatchExtractor:
             frame = self._grab_frame(cap, t)
             if frame is None:
                 continue
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            score, bbox = self._presence_score(gray)
+            score, bbox, _ = self._presence_score(frame)
             present = score >= self.structure_threshold
             entry = {"t": round(t, 1), "score": round(float(score), 2), "present": bool(present)}
             if present and self.use_ocr:
-                rem = self._read_timer_seconds(gray)
+                rem = self._read_timer_seconds(frame)
                 if rem is not None:
                     entry["timer_remaining"] = rem
             timeline.append(entry)

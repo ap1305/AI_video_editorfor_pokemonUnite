@@ -26,3 +26,4 @@ sentencepiece
 easyocr
 requests
 scipy
+pytesseract  # optional lightweight OCR fallback (also needs system 'tesseract-ocr' binary); easyocr is preferred when available

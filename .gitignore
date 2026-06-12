@@ -6,3 +6,5 @@ assets/memes/*
 logs
 .venv
 __pycache__/
+e2e_pipeline_files/
+e2e_pipeline_feature_branch.patch

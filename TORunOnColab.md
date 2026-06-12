@@ -1,3 +1,74 @@
+# TORunOnColab.md — Colab Analysis Guide (Qwen + heavy signals)
+
+The local pipeline (`run_vod_pipeline.py`) is intentionally light. All heavy
+analysis — full-frame OCR, audio hype scanning, motion chaos scanning,
+player-impact clustering, and **Qwen-VL visual verification** — runs on
+Google Colab with a GPU. Colab exports JSON signal files; the local repo
+ingests them from `data/inputs/` and fuses them for clip selection.
+
+## How to run Colab
+
+1. Upload your VOD (from `data/raw_vods/`) to Google Drive, e.g.
+   `MyDrive/VS_Factory/inputs/PokemonUnite.mp4`.
+2. Open a new Colab notebook with a GPU runtime
+   (Runtime → Change runtime type → T4 GPU).
+3. Copy the cells below into the notebook, in order, and update the
+   `video_path` in each "Run it!" line to your Drive path.
+4. Run the cells top to bottom.
+
+## Where Qwen is used (and where it is NOT)
+
+Qwen-VL is used **only** on selected candidate windows/frames produced by
+the cheap signal passes — never blindly on every frame of a 2–3 hour VOD:
+
+- candidate window **verification** (real gameplay vs lobby/menu/loading)
+- scene **classification**: `high_action_gameplay`, `boring_gameplay`,
+  `lobby_or_menu`, `loading`, `result_screen`, `dead_air`, `funny_fail`,
+  `clutch`, `teamfight`, `scoring_moment`, `panic_escape`, `objective_fight`
+- an `approved` boolean + a one-line `reason` explaining why a clip is
+  good or bad
+
+These verdicts land in `verified_candidate_windows*.json` and are consumed
+by the local fusion scorer (`src/preprocess/fusion_scorer.py`), which uses
+them both as a score component and as a **hard veto**
+(lobby/menu/loading/result_screen/dead_air → rejected, no matter how high
+the motion/audio peaks are).
+
+## JSON files generated on Colab
+
+| File | Producer | Content |
+|---|---|---|
+| `ocr_structured_log.json` | OCR cell | KO / GOAL / objective / Time's Up text events with timestamps |
+| `audio_hype_log.json` | audio cell | top-10% loudest seconds (`AUDIO_HYPE_SPIKE`) |
+| `motion_events_log.json` | motion cell | top-10% visual chaos seconds (`VISUAL_CHAOS_SPIKE`) |
+| `player_impact_events.json` | impact builder | clustered KO+score combos with `player_impact_score` and `payoff_ts` |
+| `candidate_windows.json` | candidate generator | scored action windows (start/end in VOD seconds) |
+| `candidate_windows_enriched_debug.json` | enrichment cell | windows + impact/story enrichment |
+| `verified_candidate_windows*.json` | Qwen-VL cell | windows + `classification` / `approved` / `reason` |
+
+All timestamps are in **source-VOD seconds**.
+
+## How to download/export the JSONs
+
+- If the cells write to `data/inputs/` inside the Colab VM: use the Colab
+  file browser (folder icon) → right-click each JSON → Download.
+- If you switched the output paths to Drive
+  (`/content/drive/MyDrive/VS_Factory/inputs/`): the files sync to your
+  Google Drive automatically; download them from there.
+
+## Where to place them locally
+
+Put every downloaded JSON into the repo's `data/inputs/` folder. Easiest
+way: run `python run_vod_pipeline.py` → option **5. Ingest Colab JSON
+outputs**, point it at your Downloads folder — it copies all recognized
+JSONs into `data/inputs/`, validates them, and runs fusion scoring.
+
+Then option **2** (or **7**) uses the FUSION selection path automatically.
+
+---
+
+# Colab notebook cells (copy these into Colab)
+
 #cell 1 :-
 from google.colab import drive
 drive.mount('/content/drive')
