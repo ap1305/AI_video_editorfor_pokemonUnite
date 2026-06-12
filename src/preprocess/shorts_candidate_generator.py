@@ -227,7 +227,7 @@ class ShortCandidateVerifier:
         shortlist_dir: str = os.path.join("data", "creative", "shortlisted_clips"),
         action_margin: float = 1.02,     # window mean must beat match baseline
         hud_presence_min: float = 0.5,   # fraction of sampled frames with HUD
-        hud_samples: int = 8,
+        hud_samples: int = int(os.getenv("VSF_HUD_SAMPLES", "8")),
         min_clip_sec: float = 15.0,
         max_clip_sec: float = 60.0,
     ):
@@ -255,12 +255,28 @@ class ShortCandidateVerifier:
         return hits / float(len(ts))
 
     def _cut_clip(self, src: str, start: float, end: float, out_path: str) -> bool:
-        """Frame-accurate cut (re-encode) - Shorts need exact boundaries."""
-        cmd = ["ffmpeg", "-y", "-v", "error",
-               "-ss", f"{start:.2f}", "-i", src, "-t", f"{end - start:.2f}",
-               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-               "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
-               out_path]
+        """
+        Frame-accurate cut (re-encode) - Shorts need exact boundaries.
+
+        Env overrides for slow machines / CI:
+          VSF_FFMPEG_PRESET  x264 preset (default veryfast)
+          VSF_CUT_MODE=copy  keyframe-aligned stream copy instead of
+                             re-encode (much faster; boundaries may shift
+                             by up to one GOP, the final render re-encodes
+                             to exact duration anyway)
+        """
+        preset = os.getenv("VSF_FFMPEG_PRESET", "veryfast")
+        if os.getenv("VSF_CUT_MODE", "").lower() == "copy":
+            cmd = ["ffmpeg", "-y", "-v", "error",
+                   "-ss", f"{start:.2f}", "-i", src, "-t", f"{end - start:.2f}",
+                   "-c", "copy", "-avoid_negative_ts", "make_zero",
+                   "-movflags", "+faststart", out_path]
+        else:
+            cmd = ["ffmpeg", "-y", "-v", "error",
+                   "-ss", f"{start:.2f}", "-i", src, "-t", f"{end - start:.2f}",
+                   "-c:v", "libx264", "-preset", preset, "-crf", "20",
+                   "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+                   out_path]
         r = subprocess.run(cmd)
         return r.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0
 
@@ -277,7 +293,26 @@ class ShortCandidateVerifier:
         extractor = MatchExtractor()
         cap = cv2.VideoCapture(match_path)
         duration = _ffprobe_duration(match_path)
-        extractor._calibrate_timer_roi(cap, duration, f"verify_{name}")
+
+        # timer-ROI cache: calibration scans ~36 frames of a multi-GB VOD,
+        # so reuse the located ROI on re-runs of the same file
+        cache_path = os.path.join(self.debug_dir, "timer_roi_cache.json")
+        cache_key = f"{os.path.basename(match_path)}::{int(duration)}"
+        roi_cache = {}
+        if os.path.exists(cache_path):
+            try:
+                with open(cache_path) as f:
+                    roi_cache = json.load(f)
+            except Exception:
+                roi_cache = {}
+        if cache_key in roi_cache:
+            extractor.timer_roi = tuple(roi_cache[cache_key]) if roi_cache[cache_key] else None
+            print(f"   ⚡ [Verifier] Reusing cached timer ROI {extractor.timer_roi}")
+        else:
+            extractor._calibrate_timer_roi(cap, duration, f"verify_{name}")
+            roi_cache[cache_key] = list(extractor.timer_roi) if extractor.timer_roi else None
+            with open(cache_path, "w") as f:
+                json.dump(roi_cache, f, indent=2)
 
         for c in candidates:
             cid = c["candidate_id"]
@@ -297,6 +332,23 @@ class ShortCandidateVerifier:
                 rejected.append(verdict)
                 continue
 
+            out_name = f"{cid}_{int(c['start'])}s_to_{int(c['end'])}s.mp4"
+            out_path = os.path.join(self.shortlist_dir, out_name)
+
+            # idempotent re-runs: a valid existing cut was already HUD-verified
+            # when it was first created, so skip it BEFORE the (expensive) HUD
+            # re-check. Stream-copy cuts land on keyframes, hence the wider
+            # tolerance in copy mode.
+            tol = 6.0 if os.getenv("VSF_CUT_MODE", "").lower() == "copy" else 1.5
+            if os.path.exists(out_path):
+                existing = _ffprobe_duration(out_path)
+                if abs(existing - length) <= tol:
+                    print(f"   ⏩ [Verifier] {cid} already cut, skipping.")
+                    verdict.update(approved=True, output_file=out_path, skipped_existing=True)
+                    approved.append(verdict)
+                    continue
+                os.remove(out_path)   # truncated/stale file from an aborted run
+
             # gameplay gate: Unite HUD must actually be on screen
             hud_ratio = self._hud_presence_ratio(extractor, cap, c["start"], c["end"])
             verdict["hud_presence"] = round(hud_ratio, 2)
@@ -305,19 +357,6 @@ class ShortCandidateVerifier:
                                reason=f"no gameplay HUD in window ({hud_ratio:.0%}) - likely menu/scoreboard/replay")
                 rejected.append(verdict)
                 continue
-
-            out_name = f"{cid}_{int(c['start'])}s_to_{int(c['end'])}s.mp4"
-            out_path = os.path.join(self.shortlist_dir, out_name)
-
-            # idempotent re-runs: keep existing valid cuts, redo broken ones
-            if os.path.exists(out_path):
-                existing = _ffprobe_duration(out_path)
-                if abs(existing - length) <= 1.5:
-                    print(f"   ⏩ [Verifier] {cid} already cut, skipping.")
-                    verdict.update(approved=True, output_file=out_path, skipped_existing=True)
-                    approved.append(verdict)
-                    continue
-                os.remove(out_path)   # truncated/stale file from an aborted run
 
             print(f"   ✂️ [Verifier] APPROVED {cid} "
                   f"({_fmt_t(c['start'])}-{_fmt_t(c['end'])}, hud={hud_ratio:.0%}) -> cutting...")

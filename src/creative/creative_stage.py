@@ -33,6 +33,7 @@ Nothing fails silently: every clip gets a success or an explained failure.
 """
 
 import os
+import re
 import json
 import subprocess
 import numpy as np
@@ -264,7 +265,12 @@ def _local_render(clip_id: str, clip_path: str) -> Dict:
     out_path = os.path.join(FINAL_DIR, f"{clip_id}_final.mp4")
 
     # --- build ffmpeg graph: 9:16 canvas + optional meme + optional bgm ---
+    # VSF_RENDER_SIZE (e.g. "720x1280") lowers the canvas on slow machines;
+    # default is full Shorts resolution.
     W, H = 1080, 1920
+    size_env = os.getenv("VSF_RENDER_SIZE", "")
+    if re.match(r"^\d{3,4}x\d{3,4}$", size_env):
+        W, H = (int(v) for v in size_env.split("x"))
     vertical_src = info["height"] >= info["width"]
     inputs = ["-i", clip_path]
     if vertical_src:
@@ -298,11 +304,13 @@ def _local_render(clip_id: str, clip_path: str) -> Dict:
     else:
         amap = "0:a?"
 
+    render_fps = os.getenv("VSF_RENDER_FPS", "")        # e.g. 30 on slow machines
+    fps_args = ["-r", render_fps] if render_fps.isdigit() else []
     cmd = (["ffmpeg", "-y", "-v", "error"] + inputs +
            ["-filter_complex", ";".join(filters),
-            "-map", vmap, "-map", amap,
-            "-t", f"{info['duration']:.2f}",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-map", vmap, "-map", amap] + fps_args +
+           ["-t", f"{info['duration']:.2f}",
+            "-c:v", "libx264", "-preset", os.getenv("VSF_FFMPEG_PRESET", "veryfast"), "-crf", "21",
             "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
             out_path])
