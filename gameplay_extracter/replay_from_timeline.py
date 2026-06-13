@@ -26,7 +26,7 @@ STRUCT_THRESH   = 0.70
 MIN_MATCH_SEC   = 300.0
 MAX_MATCH_SEC   = 1200.0
 START_PRE_PAD   = 6.0
-END_POST_PAD    = 12.0
+END_POST_PAD    = 90.0   # 90s covers HUD loss + Time's Up screen + result screen
 OCR_CONSIST_MIN = 0.50
 OCR_MIN_READS   = 5
 
@@ -166,5 +166,4 @@ cap.release()
 print(f"\n{'='*60}")
 print(f"Done! {len(outputs)} matches extracted to:")
 for p in outputs:
-    sz = os.path.getsize(p)/1024/1024
-    print(f"  * {os.path.basename(p)}  ({sz:.0f} MB)")
+    sz = os.path.getsize(p)/1024/1

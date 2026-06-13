@@ -127,7 +127,7 @@ class MatchExtractor:
         min_match_sec: float = 300.0,
         max_match_sec: float = 1200.0,
         start_pre_pad_sec: float = 6.0,
-        end_post_pad_sec: float = 12.0,
+        end_post_pad_sec: float = 90.0,  # 90s covers HUD loss + Time's Up + result screen
         structure_threshold: float = 0.70,
         ocr_consistency_min: float = 0.50,
         ocr_min_readings: int = 5,
@@ -776,8 +776,4 @@ def main():
         exit_gap_sec    = float(os.environ.get("GE_EXIT_GAP_SEC", "28")),
         use_ocr         = os.environ.get("GE_NO_OCR", "").lower() not in ("1", "true"),
     )
-    extractor.extract_matches(vod_path)
-
-
-if __name__ == "__main__":
-    main()
+    extractor.extract_matches

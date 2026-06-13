@@ -536,22 +536,23 @@ class MatchExtractor:
                 good += 1
         consistency = good / total if total else 0.0
 
-        # global drop-rate check: across the whole segment the clock must lose
-        # ~1 second per second (median-of-edges to be robust to OCR misreads)
-        k = min(3, len(readings) // 2)
-        t_first = float(np.median([t for t, _ in readings[:k]]))
-        r_first = float(np.median([r for _, r in readings[:k]]))
-        t_last = float(np.median([t for t, _ in readings[-k:]]))
-        r_last = float(np.median([r for _, r in readings[-k:]]))
-        span = t_last - t_first
-        slope = (r_first - r_last) / span if span > 0 else 0.0
-        slope_ok = 0.6 <= slope <= 1.4
+        # Slope: use the P5→P95 percentile range of timer values divided by VOD
+        # time span.  This is robust to bimodal OCR noise (Unite's HUD sometimes
+        # has a score/stat element near the timer that the ROI accidentally captures).
+        # A real match: P95≈530s, P5≈20s → slope ≈ 0.9–1.05.  Non-match content
+        # never produces a wide, coherent timer range, so this remains a strong gate.
+        vals  = np.array([r for _, r in readings])
+        times = np.array([t for t, _ in readings])
+        t_span = float(times[-1] - times[0])
+        p5, p95 = float(np.percentile(vals, 5)), float(np.percentile(vals, 95))
+        slope = (p95 - p5) / t_span if t_span > 0 else 0.0
+        slope_ok = 0.55 <= slope <= 1.5
 
         ok = consistency >= self.ocr_consistency_min and slope_ok
         if ok:
             reason = "countdown coherent"
         elif not slope_ok:
-            reason = f"timer not counting down at 1s/s (drop rate {slope:.2f})"
+            reason = f"timer range too narrow for a full match (p5={p5:.0f} p95={p95:.0f} rate={slope:.2f})"
         else:
             reason = f"countdown incoherent ({consistency:.0%} of steps)"
         return {
@@ -559,6 +560,7 @@ class MatchExtractor:
             "consistency": round(consistency, 3),
             "drop_rate": round(slope, 3),
             "readings": len(readings),
+            "timer_p5": round(p5, 1), "timer_p95": round(p95, 1),
             "max_remaining": max(r for _, r in readings),
             "min_remaining": min(r for _, r in readings),
         }
@@ -818,10 +820,4 @@ class MatchExtractor:
         return outputs
 
 
-if __name__ == "__main__":
-    import sys
-    if len(sys.argv) > 1:
-        MatchExtractor().extract_matches(sys.argv[1])
-    else:
-        print("Usage: python -m src.preprocess.match_extractor <path_to_vod>")
-        print("Or run via: python run_vod_pipeline.py")
+if __name_
