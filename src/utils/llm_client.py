@@ -43,34 +43,50 @@ def execute_with_colab_fallback(api_key: str, base_url: str, messages: list, mod
             return response.choices[0].message.content
             
         except (APIConnectionError, APIError) as e:
-# ... [the rest of your code stays exactly the same] ...
-            print("\n" + "!"*50)
-            print(f"[CRITICAL ERROR] AI Provider Connection Lost")
-            print(f"Details: {e}")
-            print("!"*50)
-            print("1. Enter new Ngrok/Colab URL (Resume immediately)")
-            print("2. Pause and close factory (Saves state in DB to do later)")
-            print("3. Abort this specific video (Marks as FAILED and skips)")
-            print("!"*50)
-            
-            choice = input("\nEnter choice (1, 2, or 3): ").strip()
-            
+            import os
+            env_url = os.getenv("QWEN_BASE_URL") or os.getenv("QWEN_PACING_URL", "")
+            print("\n" + "!" * 55)
+            print("[CRITICAL ERROR] Qwen connection failed")
+            print(f"  Current URL : {current_url}")
+            print(f"  Error       : {type(e).__name__}: {str(e)[:120]}")
+            print("!" * 55)
+            print("  TIP: Update QWEN_BASE_URL in your .env file with the")
+            print("       latest ngrok URL from your Colab session, then")
+            print("       choose option 1 and press Enter to auto-load it.")
+            print("!" * 55)
+            print("  1. Load URL from .env / paste new URL  (resume now)")
+            print("  2. Shut down factory  (job stays PENDING)")
+            print("  3. Abort this clip  (marks FAILED, continues pipeline)")
+            print("!" * 55)
+
+            choice = input("\nChoice [1/2/3]: ").strip()
+
             if choice == "1":
-                current_url = input("Paste the new URL here: ").strip()
-                print(f"\n[Recovery] Retrying with {current_url}...\n")
+                # Try .env first, then ask user
+                from dotenv import load_dotenv
+                load_dotenv(override=True)
+                refreshed = os.getenv("QWEN_BASE_URL") or os.getenv("QWEN_PACING_URL", "")
+                if refreshed and refreshed != current_url:
+                    current_url = refreshed
+                    print(f"\n[Recovery] Loaded from .env: {current_url}")
+                else:
+                    pasted = input("  Paste new URL (or press Enter to retry same): ").strip()
+                    if pasted:
+                        current_url = pasted
+                print(f"[Recovery] Retrying with {current_url}...\n")
                 time.sleep(1)
-                
+
             elif choice == "2":
-                print("\n[Recovery] Factory shutting down. Job remains PENDING in database.")
-                sys.exit(0) # Gracefully kills the entire script
-                
+                print("\n[Recovery] Factory shutting down. Job remains PENDING.")
+                sys.exit(0)
+
             elif choice == "3":
-                print("\n[Recovery] Aborting current job...")
-                raise JobAbortedException("User manually aborted the job due to API failure.")
-                
+                print("\n[Recovery] Aborting current clip...")
+                raise JobAbortedException("User aborted clip due to API failure.")
+
             else:
-                print("\n[Error] Invalid choice. Retrying current URL...")
-                time.sleep(1)
+                print("\n[Recovery] Invalid choice - retrying same URL...")
+                time.sleep(2)
 
 
 

@@ -235,7 +235,25 @@ def _pick_local_meme(story: Dict) -> Optional[str]:
 
 
 def _local_render(clip_id: str, clip_path: str) -> Dict:
-    """Render one final Short locally with ffmpeg. Returns a result dict."""
+    """
+    Render one viral-quality Short locally with ffmpeg.
+
+    Layout (9:16 canvas 1080x1920):
+      +---------------------------------+
+      | [PUNCHY TITLE TEXT - top bar]   |  ~12% height
+      +---------------------------------+
+      |                                 |
+      |       GAMEPLAY (16:9 src        |  ~45% height
+      |       blurred bg or padded)     |
+      |                                 |
+      +---------------------------------+
+      | [MEME bottom-right corner]      |  ~43% height
+      +---------------------------------+
+
+    Meme triggers at exact payoff moment (KO / score / clutch).
+    BGM at 0.45 gain, game audio ducked to 0.65 for punchy feel.
+    Safety-trims to 45s centred on payoff if input clip is longer.
+    """
     from src.creative.music_director import MusicDirector
 
     info = _probe(clip_path)
@@ -244,88 +262,186 @@ def _local_render(clip_id: str, clip_path: str) -> Dict:
 
     hint = _load_creative_hint(clip_path)
     if hint:
-        print(f"   🧪 [Creative] Using fusion hints: mood={hint.get('mood_hint')}, "
-              f"payoff@{hint.get('payoff_offset_sec')}s, "
-              f"vibe={hint.get('meme_vibe')}")
+        print(f"   [Creative] Fusion hints -> mood={hint.get('mood_hint')}, "
+              f"payoff@{hint.get('payoff_offset_sec')}s, vibe={hint.get('meme_vibe')}")
     story = _build_local_story(clip_id, clip_path, info, hint=hint)
-    rw = story["reaction_window"]
+    payoff = story["payoff_timestamp"]
 
-    # --- music (existing, fully local module) ---
+    # --- safety trim: at most 45s centred on payoff --------------------
+    SHORTS_MAX_DUR = 45.0
+    raw_dur = info["duration"]
+    if raw_dur > SHORTS_MAX_DUR:
+        pre        = min(payoff, SHORTS_MAX_DUR * 0.40)   # 40% pre-payoff
+        trim_start = max(0.0, payoff - pre)
+        trim_end   = min(raw_dur, trim_start + SHORTS_MAX_DUR)
+        trim_start = max(0.0, trim_end - SHORTS_MAX_DUR)  # re-anchor if clipped
+        clip_dur   = trim_end - trim_start
+        payoff_in  = payoff - trim_start
+    else:
+        trim_start = 0.0
+        clip_dur   = raw_dur
+        payoff_in  = payoff
+
+    # meme window: start 0.3s before payoff, run 4.5s total
+    meme_start = max(0.0,     payoff_in - 0.3)
+    meme_end   = min(clip_dur, meme_start + 4.5)
+
+    # --- music & meme --------------------------------------------------
     try:
         music_plan = MusicDirector().generate_plan(story)
     except Exception as e:
         music_plan = {"enabled": False, "music_path": None,
                       "skip_reason": f"MusicDirector crashed: {e}"}
     music_path = music_plan.get("music_path") if music_plan.get("enabled") else None
-
-    # --- meme (local catalog only) ---
-    meme_path = _pick_local_meme(story)
+    meme_path  = _pick_local_meme(story)
 
     os.makedirs(FINAL_DIR, exist_ok=True)
     out_path = os.path.join(FINAL_DIR, f"{clip_id}_final.mp4")
 
-    # --- build ffmpeg graph: 9:16 canvas + optional meme + optional bgm ---
-    # VSF_RENDER_SIZE (e.g. "720x1280") lowers the canvas on slow machines;
-    # default is full Shorts resolution.
+    # --- canvas & layout -----------------------------------------------
     W, H = 1080, 1920
     size_env = os.getenv("VSF_RENDER_SIZE", "")
     if re.match(r"^\d{3,4}x\d{3,4}$", size_env):
         W, H = (int(v) for v in size_env.split("x"))
-    vertical_src = info["height"] >= info["width"]
-    inputs = ["-i", clip_path]
+
+    # Estimate gameplay zone based on source aspect ratio
+    src_w, src_h = info.get("width", 1920), info.get("height", 1080)
+    vertical_src = src_h >= src_w
+    if vertical_src:
+        # source fills width, padded top/bottom
+        scale_f = W / max(src_w, 1)
+        fg_h    = int(src_h * scale_f)
+        gp_top  = max(0, (H - fg_h) // 2)
+        gp_bot  = min(H, gp_top + fg_h)
+    else:
+        # landscape source: blurred bg full canvas, fg centred
+        scale_f = W / max(src_w, 1)
+        fg_h    = int(src_h * scale_f)
+        gp_top  = max(0, (H - fg_h) // 2)
+        gp_bot  = min(H, gp_top + fg_h)
+
+    lower_bar_h = max(80, H - gp_bot)   # px available below gameplay
+    title_area  = max(40, gp_top)        # px available above gameplay
+
+    # --- punchy title text (ASCII-safe, no emoji) ----------------------
+    MOOD_TITLE = {
+        "hype":    "INSANE PLAY!!",
+        "tense":   "SO CLOSE!!",
+        "funny":   "WAIT WHAT??",
+        "sad":     "OH NO...",
+        "neutral": "POKEMON UNITE!",
+    }
+    mood        = str(story.get("mood_hint", "neutral")).lower()
+    title_raw   = MOOD_TITLE.get(mood, "POKEMON UNITE!")
+    # ffmpeg drawtext escaping: backslash, single-quote, colon
+    title_safe  = (title_raw.replace("\\", "\\\\")
+                            .replace("'",  "\\'")
+                            .replace(":",  "\\:"))
+    title_fs    = max(52, min(100, W // 11))
+    title_y     = max(8,  (title_area - title_fs) // 2)
+    title_dur   = min(clip_dur, 5.0)
+
+    # --- ffmpeg inputs -------------------------------------------------
+    seek_args = ["-ss", f"{trim_start:.2f}"] if trim_start > 0.1 else []
+    inputs    = seek_args + ["-i", clip_path]
+
+    # --- filter_complex ------------------------------------------------
     if vertical_src:
         base = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
                 f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black[base]")
     else:
         base = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,"
                 f"crop={W}:{H},boxblur=24:4[bg];"
-                f"[0:v]scale={W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
+                f"[0:v]scale={W}:-2[fg];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base]")
+
     filters = [base]
-    vmap = "[base]"
+    vmap    = "[base]"
+
+    # title text burned into top bar
+    title_f = (
+        f"{vmap}drawtext="
+        f"text='{title_safe}':"
+        f"fontsize={title_fs}:"
+        f"fontcolor=white:"
+        f"shadowcolor=black@0.95:shadowx=4:shadowy=4:"
+        f"x=(w-text_w)/2:y={title_y}:"
+        f"enable='between(t,0,{title_dur:.1f})'[titled]"
+    )
+    filters.append(title_f)
+    vmap = "[titled]"
 
     next_in = 1
+
+    # meme: bottom-right corner, 42% canvas width, fires at payoff
     if meme_path:
+        meme_w   = int(W * 0.42)          # 454px wide
+        meme_pad = int(lower_bar_h * 0.9) # fit inside lower bar
+        corner_x = f"W-w-{int(W * 0.02)}"          # 2% margin from right
+        corner_y = f"H-h-{int(lower_bar_h * 0.05)}" # 5% margin from bottom
+
         inputs += ["-i", meme_path]
-        m_start, m_end = rw["start"], rw["end"]
         filters.append(
-            f"[{next_in}:v]scale={int(W * 0.38)}:-2,setpts=PTS-STARTPTS+{m_start:.2f}/TB[meme]")
-        filters.append(
-            f"{vmap}[meme]overlay=(W-w)/2:{int(H * 0.10)}:"
-            f"enable='between(t,{m_start:.2f},{m_end:.2f})'[withmeme]")
-        vmap = "[withmeme]"
+            # scale meme: fit width constraint, let height follow
+            f"[{next_in}:v]"
+            f"scale={meme_w}:{meme_pad}:force_original_aspect_ratio=decrease,"
+            f"pad={meme_w}:{meme_pad}:(ow-iw)/2:(oh-ih)/2:color=black@0.0,"
+            f"setpts=PTS-STARTPTS+{meme_start:.2f}/TB[meme_s];"
+            # overlay in bottom-right with rounded feel (no alpha available in yuv420p,
+            # so we use a tight crop to keep it clean)
+            f"{vmap}[meme_s]overlay={corner_x}:{corner_y}:"
+            f"enable='between(t,{meme_start:.2f},{meme_end:.2f})'[withmeme]"
+        )
+        vmap    = "[withmeme]"
         next_in += 1
 
+    # audio: duck game audio, punchier BGM
     if music_path:
         inputs += ["-stream_loop", "-1", "-i", music_path]
         filters.append(
-            f"[{next_in}:a]volume=0.22[bgm];[0:a][bgm]amix=inputs=2:duration=first:"
-            f"dropout_transition=0[aout]")
+            f"[0:a]volume=0.65[ga];"
+            f"[{next_in}:a]volume=0.45[bgm];"
+            f"[ga][bgm]amix=inputs=2:duration=first:dropout_transition=1[aout]"
+        )
         amap = "[aout]"
     else:
         amap = "0:a?"
 
-    render_fps = os.getenv("VSF_RENDER_FPS", "")        # e.g. 30 on slow machines
-    fps_args = ["-r", render_fps] if render_fps.isdigit() else []
-    cmd = (["ffmpeg", "-y", "-v", "error"] + inputs +
-           ["-filter_complex", ";".join(filters),
-            "-map", vmap, "-map", amap] + fps_args +
-           ["-t", f"{info['duration']:.2f}",
-            "-c:v", "libx264", "-preset", os.getenv("VSF_FFMPEG_PRESET", "veryfast"), "-crf", "21",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-            out_path])
+    render_fps = os.getenv("VSF_RENDER_FPS", "")
+    fps_args   = ["-r", render_fps] if render_fps.isdigit() else []
+
+    cmd = (
+        ["ffmpeg", "-y", "-v", "error"] + inputs +
+        ["-filter_complex", ";".join(filters),
+         "-map", vmap, "-map", amap] + fps_args +
+        ["-t",      f"{clip_dur:.2f}",
+         "-c:v",    "libx264",
+         "-preset", os.getenv("VSF_FFMPEG_PRESET", "veryfast"),
+         "-crf",    "20",
+         "-pix_fmt","yuv420p",
+         "-c:a",    "aac", "-b:a", "192k",
+         "-movflags", "+faststart",
+         out_path]
+    )
+
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
-        return {"success": False, "error": f"ffmpeg render failed: {r.stderr[-400:]}"}
+        err = r.stderr[-800:] if r.stderr else "no stderr"
+        return {"success": False, "error": f"ffmpeg render failed: {err}"}
 
-    plan_path = os.path.join("data", "creative", "render_plans", f"{clip_id}_local_plan.json")
+    plan_path = os.path.join("data", "creative", "render_plans",
+                             f"{clip_id}_local_plan.json")
     os.makedirs(os.path.dirname(plan_path), exist_ok=True)
-    with open(plan_path, "w") as f:
+    with open(plan_path, "w") as pf:
         json.dump({"mode": "local", "story": story, "music": music_plan,
-                   "meme_asset": meme_path, "output": out_path}, f, indent=2)
-    return {"success": True, "final_output": out_path, "mode": "local",
-            "music": bool(music_path), "meme": bool(meme_path)}
+                   "meme_asset": meme_path, "output": out_path,
+                   "trim_start": trim_start, "clip_dur": clip_dur,
+                   "payoff_in": payoff_in, "meme_window": [meme_start, meme_end]},
+                  pf, indent=2)
 
+    return {"success": True, "final_output": out_path, "mode": "local",
+            "music": bool(music_path), "meme": bool(meme_path),
+            "trim_start": trim_start, "clip_dur": clip_dur}
 
 # ---------------------------------------------------------------------------
 # FULL (API) creative pass

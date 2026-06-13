@@ -201,7 +201,7 @@ def run_single_clip(
 
     qwen_api_key = os.getenv("QWEN_API_KEY")
     # Grab the same URL you used in the pacing analyzer
-    qwen_base_url = os.getenv("QWEN_PACING_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1") 
+    qwen_base_url = os.getenv("QWEN_BASE_URL") or os.getenv("QWEN_PACING_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1") 
     
     if not qwen_api_key:
         return print("❌ FATAL: QWEN_API_KEY is missing from .env")

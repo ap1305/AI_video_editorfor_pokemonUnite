@@ -14,7 +14,7 @@ class GameplayVerifier:
         self.inputs_dir = "data/inputs"
         
         # 👇 FIX 2: Route through your existing environment variables
-        self.api_url = os.getenv("QWEN_PACING_URL")
+        self.api_url = os.getenv("QWEN_BASE_URL") or os.getenv("QWEN_PACING_URL")
         self.api_key = os.getenv("QWEN_API_KEY", "ollama")
 
     def _extract_frames_b64(self, vod_path: str, start_t: float, end_t: float, peak_t: float) -> list:
