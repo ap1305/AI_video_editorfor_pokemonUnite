@@ -1,22 +1,21 @@
 """
 gameplay_extracter/extract_matches.py
 ======================================
-Standalone Pokémon Unite match extractor.
+Standalone Pokemon Unite match extractor.
 
 Takes a YouTube URL  OR  a local video file.
-Finds ONLY real gameplay (GO → Time's Up / surrender end) using the
+Finds ONLY real gameplay (GO to Time's Up / surrender end) using the
 calibrated in-game countdown timer as the sole reliable HUD signal.
 Exports every validated match as a lossless stream-copy MP4.
 
 Usage
 -----
   .venv\Scripts\python.exe gameplay_extracter/extract_matches.py
-  .venv\Scripts\python.exe gameplay_extracter/extract_matches.py <youtube_url_or_local_path>
+  .venv\Scripts\python.exe gameplay_extracter/extract_matches.py <url_or_path>
 
 Dependencies
 ------------
-  pip install opencv-python easyocr yt-dlp         # easyocr recommended
-  pip install pytesseract                           # alternative OCR backend
+  pip install opencv-python easyocr yt-dlp
   ffmpeg must be on PATH
 
 Outputs
@@ -72,26 +71,24 @@ def _ffprobe_duration(path: str) -> float:
 def _yt_dlp_download(url: str) -> str:
     """
     Download best quality video+audio from a YouTube URL using yt-dlp.
-    Returns the path to the downloaded file.
     Quality is NOT compromised: best available video+audio, merged to mp4.
     """
     out_template = os.path.join(OUTPUT_DIR, "%(title)s [%(id)s].%(ext)s")
     cmd = [
         "yt-dlp",
-        "-f", "bestvideo+bestaudio/best",   # best quality, no compromise
+        "-f", "bestvideo+bestaudio/best",
         "--merge-output-format", "mp4",
         "--output", out_template,
         "--no-playlist",
-        "--print", "after_move:filepath",   # print final path
         url,
     ]
-    print(f"\n⬇️  Downloading: {url}")
-    print("   (best quality video+audio — this may take a while for long VODs)\n")
+    print(f"\nDownloading: {url}")
+    print("(best quality video+audio -- this may take a while for long VODs)\n")
     result = subprocess.run(cmd, capture_output=False, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"yt-dlp failed with exit code {result.returncode}")
 
-    # Find the downloaded file: look for most recently modified mp4 in OUTPUT_DIR
+    # Find most recently modified mp4 in OUTPUT_DIR
     mp4s = sorted(
         [os.path.join(OUTPUT_DIR, f) for f in os.listdir(OUTPUT_DIR)
          if f.lower().endswith(".mp4") and "[" in f],
@@ -100,21 +97,21 @@ def _yt_dlp_download(url: str) -> str:
     if not mp4s:
         raise RuntimeError("yt-dlp finished but no mp4 found in output/")
     path = mp4s[0]
-    print(f"\n✅ Download complete: {path}")
+    print(f"\nDownload complete: {path}")
     return path
 
 
 # ---------------------------------------------------------------------------
-# Timer / HUD detection  (self-contained copy of the proven pipeline logic)
+# Timer / HUD detection
 # ---------------------------------------------------------------------------
 
 class MatchExtractor:
     """
-    State-machine full-match extractor for Pokémon Unite VODs.
+    State-machine full-match extractor for Pokemon Unite VODs.
 
     Phase 1  CALIBRATION   36-frame scan to locate the in-game countdown timer.
     Phase 2  COARSE SCAN   1 frame / coarse_step_sec, score each via timer structure.
-    Phase 3  STATE MACHINE Hysteresis: stable HUD → IN_MATCH; long HUD absence → end.
+    Phase 3  STATE MACHINE Hysteresis: stable HUD -> IN_MATCH; long HUD absence -> end.
     Phase 4  VALIDATION    OCR reads the timer digits and checks they count down ~1s/s.
     Phase 5  REFINEMENT    1s fine scan to snap exact GO / Time's Up boundaries.
     Phase 6  EXPORT        FFmpeg stream-copy (lossless, no re-encode).
@@ -127,10 +124,10 @@ class MatchExtractor:
         analysis_width: int = 1280,
         enter_consecutive: int = 3,
         exit_gap_sec: float = 28.0,
-        min_match_sec: float = 300.0,    # ~5 min — reject anything shorter
-        max_match_sec: float = 1200.0,   # ~20 min — guard against runaway segments
-        start_pre_pad_sec: float = 6.0,  # catch the "GO!" drop-in
-        end_post_pad_sec: float = 12.0,  # catch "Time's Up" / result splash
+        min_match_sec: float = 300.0,
+        max_match_sec: float = 1200.0,
+        start_pre_pad_sec: float = 6.0,
+        end_post_pad_sec: float = 12.0,
         structure_threshold: float = 0.70,
         ocr_consistency_min: float = 0.50,
         ocr_min_readings: int = 5,
@@ -174,9 +171,6 @@ class MatchExtractor:
         Two timer styles in Unite:
           normal phase    : WHITE digits on dark translucent plate
           Final Stretch   : RED/ORANGE digits on bright YELLOW plate
-        Returns (name, binary_mask, continuous_source_map) for each style.
-        The continuous map is used for OCR — upscaling it before thresholding
-        gives smooth glyphs that OCR reads far more reliably than a binary upscale.
         """
         gray = cv2.cvtColor(region_bgr, cv2.COLOR_BGR2GRAY)
         v    = region_bgr.max(axis=2)
@@ -268,7 +262,7 @@ class MatchExtractor:
         if self.timer_roi is not None:
             x, y, w, h = self.timer_roi
             return frame[y:y + h, x:x + w]
-        return frame[: int(frame.shape[0] * 0.50), :]   # fallback: top half
+        return frame[: int(frame.shape[0] * 0.50), :]
 
     def _presence_score(self, frame_bgr: np.ndarray
                         ) -> Tuple[float, Optional[Tuple[int, int, int, int]], Optional[np.ndarray]]:
@@ -279,11 +273,7 @@ class MatchExtractor:
 
     def _calibrate_timer_roi(self, cap: cv2.VideoCapture, duration: float,
                               vod_name: str) -> bool:
-        """
-        Sample 36 frames, find where the countdown timer lives on screen,
-        and cache that ROI so the coarse scan only evaluates a tiny crop per frame.
-        """
-        print("   🔭 [Calibration] Locating the in-game countdown timer...")
+        print("   [Calibration] Locating the in-game countdown timer...")
         ts = np.linspace(duration * 0.03, duration * 0.97, 36)
         ocr_hits, ocr_bboxes    = [], []
         struct_hits, struct_bboxes = [], []
@@ -311,7 +301,7 @@ class MatchExtractor:
 
         if len(ocr_hits) >= 4:
             hits, bboxes = ocr_hits, ocr_bboxes
-            print(f"   🔤 [Calibration] {len(ocr_hits)} OCR-confirmed timer sightings.")
+            print(f"   [Calibration] {len(ocr_hits)} OCR-confirmed timer sightings.")
         elif len(struct_hits) >= 6:
             hits, bboxes = struct_hits, struct_bboxes
         else:
@@ -319,11 +309,10 @@ class MatchExtractor:
             bboxes = ocr_bboxes + struct_bboxes
 
         if not hits:
-            print("   ⚠️ [Calibration] No timer location found — scanning full top band (slower).")
+            print("   [Calibration] No timer location found -- scanning full top band (slower).")
             self.timer_roi = None
             return False
 
-        # vote: weighted cluster of hit centres
         clusters: List[Dict] = []
         for cx, cy, wgt in hits:
             placed = False
@@ -340,7 +329,7 @@ class MatchExtractor:
                 clusters.append({"cx": cx, "cy": cy, "w": wgt, "n": 1})
         best = max(clusters, key=lambda c: c["w"])
         if best["n"] < 4:
-            print(f"   ⚠️ [Calibration] Timer location unstable ({best['n']} votes). Using band fallback.")
+            print(f"   [Calibration] Timer location unstable ({best['n']} votes). Using band fallback.")
             self.timer_roi = None
             return False
 
@@ -355,7 +344,7 @@ class MatchExtractor:
         w = med_w + 2 * mx
         h = med_h + 2 * my
         self.timer_roi = (x, y, w, h)
-        print(f"   ✅ [Calibration] Timer ROI locked: x={x} y={y} w={w} h={h} "
+        print(f"   [Calibration] Timer ROI locked: x={x} y={y} w={w} h={h} "
               f"({best['n']} supporting frames).")
 
         if sample_frame is not None:
@@ -376,7 +365,7 @@ class MatchExtractor:
             import easyocr
             self._easyocr_reader = easyocr.Reader(["en"], gpu=False, verbose=False)
             self._ocr_engine = "easyocr"
-            print("   🔤 [OCR] Using easyocr for countdown validation.")
+            print("   [OCR] Using easyocr for countdown validation.")
             return
         except Exception:
             pass
@@ -384,13 +373,13 @@ class MatchExtractor:
             import pytesseract
             pytesseract.get_tesseract_version()
             self._ocr_engine = "tesseract"
-            print("   🔤 [OCR] Using pytesseract for countdown validation.")
+            print("   [OCR] Using pytesseract for countdown validation.")
             return
         except Exception:
             pass
         self._ocr_engine = "none"
-        print("   ⚠️ [OCR] No OCR backend found — install easyocr for best accuracy.")
-        print("      Falling back to structural presence-only validation.")
+        print("   [OCR] No OCR backend found -- install easyocr for best accuracy.")
+        print("         Falling back to structural presence-only validation.")
 
     _TIME_RE         = re.compile(r"(\d{1,2})\s*[:;.]\s*(\d{2})")
     _TIME_NOCOLON_RE = re.compile(r"\b(\d{1,2})(\d{2})\b")
@@ -453,9 +442,23 @@ class MatchExtractor:
     # ------------------------------------------------------------ validation
 
     def _validate_countdown(self, readings: List[Tuple[float, int]]) -> Dict:
+        """
+        A real Unite match counts DOWN at ~1 sec/sec for 10 minutes.
+
+        Consistency check: fraction of consecutive OCR pairs where the timer
+        drop matches the elapsed VOD time (local coherence).
+
+        Slope check: uses the P5->P95 percentile range of all timer readings
+        divided by the VOD time span.  This is robust to bimodal OCR noise --
+        Unite's HUD sometimes has a score/stat element near the timer that the
+        ROI accidentally reads.  A real match: P95~530s P5~15s -> slope~0.9-1.05.
+        Lobbies, menus and replays never produce a wide coherent timer range.
+        """
         if len(readings) < self.ocr_min_readings:
             return {"ok": False, "method": "ocr",
                     "reason": f"only {len(readings)} timer readings"}
+
+        # Consistency: local step-by-step coherence
         good = total = 0
         for (t1, r1), (t2, r2) in zip(readings, readings[1:]):
             dt = t2 - t1
@@ -465,25 +468,29 @@ class MatchExtractor:
             if abs((r1 - r2) - dt) <= max(2.0, 0.25 * dt):
                 good += 1
         consistency = good / total if total else 0.0
-        k = min(3, len(readings) // 2)
-        t_first = float(np.median([t for t, _ in readings[:k]]))
-        r_first = float(np.median([r for _, r in readings[:k]]))
-        t_last  = float(np.median([t for t, _ in readings[-k:]]))
-        r_last  = float(np.median([r for _, r in readings[-k:]]))
-        span    = t_last - t_first
-        slope   = (r_first - r_last) / span if span > 0 else 0.0
-        slope_ok = 0.6 <= slope <= 1.4
+
+        # Slope: percentile range / VOD span
+        vals  = np.array([r for _, r in readings])
+        times = np.array([t for t, _ in readings])
+        t_span = float(times[-1] - times[0])
+        p5  = float(np.percentile(vals, 5))
+        p95 = float(np.percentile(vals, 95))
+        slope = (p95 - p5) / t_span if t_span > 0 else 0.0
+        slope_ok = 0.55 <= slope <= 1.5
+
         ok = consistency >= self.ocr_consistency_min and slope_ok
         if ok:
             reason = "countdown coherent"
         elif not slope_ok:
-            reason = f"timer not counting down correctly (rate={slope:.2f})"
+            reason = (f"timer range too narrow for a full match "
+                      f"(p5={p5:.0f}s p95={p95:.0f}s rate={slope:.2f})")
         else:
             reason = f"countdown incoherent ({consistency:.0%} of steps OK)"
         return {"ok": ok, "method": "ocr", "reason": reason,
                 "consistency": round(consistency, 3),
                 "drop_rate": round(slope, 3),
-                "readings": len(readings)}
+                "readings": len(readings),
+                "timer_p5": round(p5, 1), "timer_p95": round(p95, 1)}
 
     # ------------------------------------------------------------ refinement
 
@@ -504,7 +511,7 @@ class MatchExtractor:
             return t_lo
         return last_hit if last_hit is not None else t_lo
 
-    # -----------------------------------------------------------------export
+    # ----------------------------------------------------------------- export
 
     def _cut_match(self, vod_path: str, start: float, end: float,
                    out_path: str) -> bool:
@@ -528,14 +535,13 @@ class MatchExtractor:
 
     def extract_matches(self, vod_path: str) -> List[str]:
         if not os.path.exists(vod_path):
-            print(f"❌ File not found: {vod_path}")
+            print(f"File not found: {vod_path}")
             return []
 
         vod_name = os.path.splitext(os.path.basename(vod_path))[0]
-        # Sanitise for filenames (remove brackets, colons etc.)
         vod_safe = re.sub(r'[<>:"/\\|?*\[\]]', '_', vod_name)[:80]
 
-        print(f"\n🎮 Analyzing VOD: {vod_path}")
+        print(f"\nAnalyzing VOD: {vod_path}")
         duration = _ffprobe_duration(vod_path)
         cap = cv2.VideoCapture(vod_path)
         if duration <= 0:
@@ -543,16 +549,16 @@ class MatchExtractor:
             frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
             duration = frames / fps if fps > 0 else 0
         if duration <= 0:
-            print("❌ Could not determine video duration.")
+            print("Could not determine video duration.")
             cap.release()
             return []
-        print(f"   ⏱️  Duration: {_fmt_t(duration)}")
+        print(f"   Duration: {_fmt_t(duration)}")
 
-        # Phase 1 — calibrate timer ROI
+        # Phase 1 -- calibrate timer ROI
         self._calibrate_timer_roi(cap, duration, vod_safe)
 
-        # Phase 2 — coarse scan
-        print(f"\n   🔍 [Coarse Scan] 1 frame every {self.coarse_step:.0f}s ...")
+        # Phase 2 -- coarse scan
+        print(f"\n   [Coarse Scan] 1 frame every {self.coarse_step:.0f}s ...")
         timeline: List[Dict] = []
         n_steps = int(duration // self.coarse_step)
         report_every = max(1, n_steps // 15)
@@ -571,10 +577,12 @@ class MatchExtractor:
                     entry["timer_remaining"] = rem
             timeline.append(entry)
             if i % report_every == 0:
-                bar = "█" * int(20 * t / duration) + "░" * int(20 * (1 - t / duration))
-                print(f"      [{bar}] {100.0 * t / duration:5.1f}%  {_fmt_t(t)}", flush=True)
+                pct = 100.0 * t / duration
+                done = int(20 * t / duration)
+                bar = "#" * done + "-" * (20 - done)
+                print(f"      [{bar}] {pct:5.1f}%  {_fmt_t(t)}", flush=True)
 
-        # Phase 3 — hysteresis state machine
+        # Phase 3 -- hysteresis state machine
         exit_gap_samples = max(2, int(math.ceil(self.exit_gap_sec / self.coarse_step)))
         segments: List[Dict] = []
         in_match, consec_in, consec_out = False, 0, 0
@@ -588,7 +596,7 @@ class MatchExtractor:
                 if not in_match and consec_in >= self.enter_consecutive:
                     in_match      = True
                     seg_start_idx = idx - (self.enter_consecutive - 1)
-                    print(f"\n   ⚔️  HUD stable → candidate match starts near "
+                    print(f"\n   HUD stable -> candidate match starts near "
                           f"{_fmt_t(timeline[seg_start_idx]['t'])}")
             else:
                 consec_out += 1
@@ -597,14 +605,14 @@ class MatchExtractor:
                     in_match = False
                     segments.append({"start_idx": seg_start_idx,
                                      "end_idx":   last_present_idx})
-                    print(f"   🛑 HUD gone {self.exit_gap_sec:.0f}s → candidate ends near "
+                    print(f"   HUD gone {self.exit_gap_sec:.0f}s -> candidate ends near "
                           f"{_fmt_t(timeline[last_present_idx]['t'])}")
         if in_match:
             segments.append({"start_idx": seg_start_idx, "end_idx": last_present_idx})
 
-        print(f"\n   📊 {len(segments)} candidate segment(s) found. Validating...")
+        print(f"\n   {len(segments)} candidate segment(s) found. Validating...")
 
-        # Phase 4 + 5 — validate and refine
+        # Phase 4 + 5 -- validate and refine
         accepted: List[Dict] = []
         rejected: List[Dict] = []
         for seg_num, seg in enumerate(segments, 1):
@@ -620,20 +628,20 @@ class MatchExtractor:
                     "presence_ratio": round(presence_ratio, 3),
                     "ocr_readings": len(readings)}
 
-            print(f"\n   📋 Segment {seg_num}: {_fmt_t(s_t)} → {_fmt_t(e_t)}"
+            print(f"\n   Segment {seg_num}: {_fmt_t(s_t)} -> {_fmt_t(e_t)}"
                   f"  ({raw_dur / 60:.1f} min, {len(readings)} OCR reads)")
 
             if raw_dur < self.min_match_sec:
                 info["reject_reason"] = (f"too short ({raw_dur / 60:.1f} min < "
                                          f"{self.min_match_sec / 60:.0f} min)")
                 rejected.append(info)
-                print(f"      ⚠️  REJECTED: {info['reject_reason']}")
+                print(f"      REJECTED: {info['reject_reason']}")
                 continue
             if raw_dur > self.max_match_sec:
                 info["reject_reason"] = (f"too long ({raw_dur / 60:.1f} min > "
                                          f"{self.max_match_sec / 60:.0f} min)")
                 rejected.append(info)
-                print(f"      ⚠️  REJECTED: {info['reject_reason']}")
+                print(f"      REJECTED: {info['reject_reason']}")
                 continue
 
             if readings:
@@ -648,12 +656,11 @@ class MatchExtractor:
             if not val["ok"]:
                 info["reject_reason"] = f"validation failed: {val['reason']}"
                 rejected.append(info)
-                print(f"      ⚠️  REJECTED: {info['reject_reason']}")
+                print(f"      REJECTED: {info['reject_reason']}")
                 continue
 
-            print(f"      ✅ Validated ({val['reason']}). Refining boundaries...")
+            print(f"      Validated ({val['reason']}). Refining boundaries...")
 
-            # Fine boundary snap
             hud_start = self._refine_boundary(
                 cap,
                 max(0.0, s_t - self.coarse_step * (self.enter_consecutive + 2)),
@@ -670,29 +677,30 @@ class MatchExtractor:
                          "final_end":      round(final_end, 1),
                          "final_duration": round(final_end - final_start, 1)})
             accepted.append(info)
-            print(f"      🎬 Final cut: {_fmt_t(final_start)} → {_fmt_t(final_end)}"
+            print(f"      Final cut: {_fmt_t(final_start)} -> {_fmt_t(final_end)}"
                   f"  ({(final_end - final_start) / 60:.1f} min)")
 
-        # Phase 6 — export
+        # Phase 6 -- export
         outputs: List[str] = []
-        print(f"\n✂️  Exporting {len(accepted)} validated match(es) "
-              f"(lossless stream-copy — quality 100%)...\n")
+        print(f"\n{'='*60}")
+        print(f"Exporting {len(accepted)} validated match(es) "
+              f"(lossless stream-copy)...")
         for i, m in enumerate(accepted, 1):
             out_name = (f"{vod_safe}_match_{i:03d}_"
                         f"{int(m['final_start'])}s_to_{int(m['final_end'])}s.mp4")
             out_path = os.path.join(OUTPUT_DIR, out_name)
             if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
-                print(f"   ⏩ Match {i} already exists, skipping: {out_name}")
+                print(f"   Match {i} already exists, skipping: {out_name}")
                 outputs.append(out_path)
                 continue
-            print(f"   Match {i}: {_fmt_t(m['final_start'])} → {_fmt_t(m['final_end'])} "
-                  f"({m['final_duration'] / 60:.1f} min)  →  {out_name}")
+            print(f"   Match {i}: {_fmt_t(m['final_start'])} -> {_fmt_t(m['final_end'])} "
+                  f"({m['final_duration'] / 60:.1f} min)")
             if self._cut_match(vod_path, m["final_start"], m["final_end"], out_path):
                 size_mb = os.path.getsize(out_path) / 1024 / 1024
                 outputs.append(out_path)
-                print(f"      ✅ Saved ({size_mb:.0f} MB)")
+                print(f"      Saved ({size_mb:.0f} MB)")
             else:
-                print(f"      ❌ ffmpeg failed for match {i}")
+                print(f"      ffmpeg failed for match {i}")
                 m["export_error"] = True
 
         cap.release()
@@ -707,15 +715,14 @@ class MatchExtractor:
         with open(rej_path, "w") as f:
             json.dump(rejected, f, indent=2)
 
-        print(f"\n{'='*60}")
-        print(f"🎉 Done!  {len(outputs)} match(es) saved to:")
+        print(f"\nDone!  {len(outputs)} match(es) saved to:")
         print(f"   {OUTPUT_DIR}")
         for p in outputs:
             sz = os.path.getsize(p) / 1024 / 1024
-            print(f"   • {os.path.basename(p)}  ({sz:.0f} MB)")
+            print(f"   * {os.path.basename(p)}  ({sz:.0f} MB)")
         print(f"\nDebug files:")
-        print(f"   • {tl_path}")
-        print(f"   • {rej_path}")
+        print(f"   * {tl_path}")
+        print(f"   * {rej_path}")
         print(f"{'='*60}\n")
         return outputs
 
@@ -730,49 +737,44 @@ def _is_url(s: str) -> bool:
 
 def main():
     print("\n" + "="*60)
-    print("  🎮 Pokémon Unite — Gameplay Match Extractor")
+    print("  Pokemon Unite -- Gameplay Match Extractor")
     print("="*60)
-    print("  Finds every real match (GO → Time's Up) in a VOD.")
+    print("  Finds every real match (GO -> Time's Up) in a VOD.")
     print("  Exports each match as a lossless MP4 (stream-copy).")
     print("="*60 + "\n")
 
-    # Source: from CLI argument or interactive prompt
     if len(sys.argv) > 1:
         source = sys.argv[1].strip()
     else:
         print("Enter a YouTube URL  OR  the full path to a local video file.")
         print("(Supported: mp4, mkv, webm, mov)\n")
-        source = input("🎬 URL or file path: ").strip().strip('"').strip("'")
+        source = input("URL or file path: ").strip().strip('"').strip("'")
 
     if not source:
-        print("❌ No input provided. Exiting.")
+        print("No input provided. Exiting.")
         sys.exit(1)
 
-    # Resolve to a local file path
     if _is_url(source):
         try:
             vod_path = _yt_dlp_download(source)
         except Exception as e:
-            print(f"❌ Download failed: {e}")
+            print(f"Download failed: {e}")
             sys.exit(1)
     else:
         vod_path = source
         if not os.path.exists(vod_path):
-            print(f"❌ File not found: {vod_path}")
+            print(f"File not found: {vod_path}")
             sys.exit(1)
-        ext = os.path.splitext(vod_path)[1].lower()
-        if ext not in (".mp4", ".mkv", ".webm", ".mov", ".avi"):
-            print(f"⚠️  Unrecognised extension '{ext}' — proceeding anyway.")
 
-    print(f"\n📂 Output folder  : {OUTPUT_DIR}")
-    print(f"📂 Debug folder   : {DEBUG_DIR}\n")
+    print(f"\nOutput folder  : {OUTPUT_DIR}")
+    print(f"Debug folder   : {DEBUG_DIR}\n")
 
     extractor = MatchExtractor(
-        coarse_step_sec     = float(os.environ.get("GE_COARSE_STEP", "4")),
-        min_match_sec       = float(os.environ.get("GE_MIN_MATCH_SEC", "300")),
-        max_match_sec       = float(os.environ.get("GE_MAX_MATCH_SEC", "1200")),
-        exit_gap_sec        = float(os.environ.get("GE_EXIT_GAP_SEC", "28")),
-        use_ocr             = os.environ.get("GE_NO_OCR", "").lower() not in ("1", "true"),
+        coarse_step_sec = float(os.environ.get("GE_COARSE_STEP", "4")),
+        min_match_sec   = float(os.environ.get("GE_MIN_MATCH_SEC", "300")),
+        max_match_sec   = float(os.environ.get("GE_MAX_MATCH_SEC", "1200")),
+        exit_gap_sec    = float(os.environ.get("GE_EXIT_GAP_SEC", "28")),
+        use_ocr         = os.environ.get("GE_NO_OCR", "").lower() not in ("1", "true"),
     )
     extractor.extract_matches(vod_path)
 
