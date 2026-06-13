@@ -1,2 +1,0 @@
-'FROM qwen2.5vl' 
-'PARAMETER num_ctx 16384' 
