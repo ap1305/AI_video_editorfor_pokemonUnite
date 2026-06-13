@@ -45,10 +45,10 @@ class ShortsCandidateGenerator:
 
     def __init__(
         self,
-        window_pre_sec: float = 10.0,    # context before the action peak
-        window_post_sec: float = 18.0,   # payoff after the peak
-        min_window_sec: float = 15.0,
-        max_window_sec: float = 60.0,
+        window_pre_sec: float = 3.0,     # brief context before the peak
+        window_post_sec: float = 11.0,   # action + reaction window after peak
+        min_window_sec: float = 8.0,
+        max_window_sec: float = 20.0,
         top_n_per_match: int = 4,        # quality over quantity
         min_gap_sec: float = 12.0,       # windows must not overlap/crowd
         motion_weight: float = 0.5,

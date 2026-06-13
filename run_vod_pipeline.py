@@ -330,18 +330,22 @@ def action_run_local_analysis():
 
         stage_banner("LA", f"LOCAL ANALYSIS: {match_file}")
         try:
-            results = run_full_analysis(match_path, out_dir)
-            candidates = results.get("candidates", [])
+            cand_path = run_full_analysis(match_path, out_dir)  # returns path str
             print(f"\n  Analysis complete -> {out_dir}/")
+            candidates = []
+            if cand_path and os.path.exists(cand_path):
+                with open(cand_path) as jf:
+                    candidates = json.load(jf)
             print(f"  Candidate windows found: {len(candidates)}")
             if candidates:
-                print(f"  Top 3 by score:")
-                for c in sorted(candidates, key=lambda x: x.get("score", 0), reverse=True)[:3]:
-                    t = c.get("t_start", 0)
-                    sc = c.get("score", 0)
-                    m_val, s_val = int(t) // 60, int(t) % 60
-                    print(f"    t={m_val:02d}:{s_val:02d}  score={sc:.2f}  "
-                          f"events={len(c.get('events', []))}")
+                print(f"  Top 3 by importance:")
+                for c in sorted(candidates, key=lambda x: x.get("importance_score", 0), reverse=True)[:3]:
+                    s = c.get("start_time", 0)
+                    e = c.get("end_time", 0)
+                    sc = c.get("importance_score", 0)
+                    m_s, s_s = int(s)//60, int(s)%60
+                    print(f"    t={m_s:02d}:{s_s:02d}  dur={e-s:.0f}s  score={sc:.1f}  "
+                          f"events={c.get('ocr_events', [])}")
         except Exception as exc:
             print(f"\n  ERROR during analysis: {exc}")
             import traceback
@@ -414,9 +418,13 @@ def action_full_e2e_local():
         os.makedirs(out_dir, exist_ok=True)
         print(f"\n  Analysing: {match_file}")
         try:
-            results = run_full_analysis(match_path, out_dir)
-            cands = results.get("candidates", [])
-            all_candidates.extend(cands)
+            cand_json_path = run_full_analysis(match_path, out_dir)
+            cands = []
+            if cand_json_path and os.path.exists(cand_json_path):
+                with open(cand_json_path) as jf:
+                    cands = json.load(jf)
+            if isinstance(cands, list):
+                all_candidates.extend(cands)
             print(f"    -> {len(cands)} candidate windows")
         except Exception as exc:
             print(f"    ERROR: {exc}")

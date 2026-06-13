@@ -268,7 +268,7 @@ def _local_render(clip_id: str, clip_path: str) -> Dict:
     payoff = story["payoff_timestamp"]
 
     # --- safety trim: at most 45s centred on payoff --------------------
-    SHORTS_MAX_DUR = 45.0
+    SHORTS_MAX_DUR = 20.0
     raw_dur = info["duration"]
     if raw_dur > SHORTS_MAX_DUR:
         pre        = min(payoff, SHORTS_MAX_DUR * 0.40)   # 40% pre-payoff

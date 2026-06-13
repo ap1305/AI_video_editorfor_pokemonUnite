@@ -658,12 +658,12 @@ def fuse_signals(out_dir: str = "data/inputs") -> str:
                       ocr_score)
 
         has_obj    = "OBJECTIVE" in ocr_labels
-        pre_buf    = 15.0 if has_obj else 7.0
+        pre_buf    = 5.0 if has_obj else 2.0   # tight windows for 13s shorts
 
         raw_candidates.append({
             "window_id":      f"CANDIDATE_{idx+1}",
             "start_time":     max(0.0, t_start - pre_buf),
-            "end_time":       t_end + 4.0,
+            "end_time":       t_end + 3.0,   # 3s tail after last event
             "importance_score": round(raw_score, 1),
             "ocr_events":     list(set(ocr_labels)),
             "audio_density":  audio_density,
