@@ -1,0 +1,34 @@
+.env*
+# Ignore all files inside data and its subdirectories
+data/**/*
+# But do NOT ignore the folder structures themselves
+!data/**/
+# And do NOT ignore the .gitkeep files so the folders get tracked
+!data/**/.gitkeep
+logs/
+.venv/
+__pycache__/
+e2e_pipeline_files/
+e2e_pipeline_feature_branch.patch
+
+# Ignore all media globally
+*.mp4
+*.mkv
+*.wav
+*.zip
+
+# Ignore folder contents but PRESERVE the folders
+assets/audio/*
+!assets/audio/.gitkeep
+
+assets/video/*
+!assets/video/.gitkeep
+
+assets/memes/*
+!assets/memes/.gitkeep
+
+gameplay_extracter/analysis/*
+!gameplay_extracter/analysis/.gitkeep
+
+gameplay_extracter/debug/*
+!gameplay_extracter/debug/.gitkeep

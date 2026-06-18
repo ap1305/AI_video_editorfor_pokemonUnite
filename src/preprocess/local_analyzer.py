@@ -739,3 +739,4 @@ if __name__ == "__main__":
         sys.exit(1)
     vp  = sys.argv[1]
     od  = sys.argv[2] if len(sys.argv) > 2 else "data/inputs"
+    run_full_analysis(vp, od)
